@@ -29,6 +29,10 @@ inputs:
     description: Bunny account API key (or set the BUNNY_API_KEY environment variable)
     required: false
     default: ""
+  verify-timeout:
+    description: Seconds to wait, before purging, until CDN edges in every region read the new files from storage; the job fails without purging if they don't ("0" = purge without checking)
+    required: false
+    default: "600"
 
 runs:
   using: composite
@@ -45,6 +49,7 @@ runs:
         INPUT_DIR: ${{ inputs.dir }}
         INPUT_FULL: ${{ inputs.full }}
         INPUT_API_KEY: ${{ inputs.api-key }}
+        INPUT_VERIFY_TIMEOUT: ${{ inputs.verify-timeout }}
         EVENT_NAME: ${{ github.event_name }}
         BEFORE_SHA: ${{ github.event.before }}
       run: python3 "${{ github.action_path }}/sync.py"
