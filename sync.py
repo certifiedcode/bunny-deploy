@@ -13,9 +13,14 @@ Modes
   build mode (any other dir): uploads every file in the folder. Files that
     disappear from the build are not deleted (use versioned file names).
 
+exclude: paths that match are never uploaded, in any mode. A file deleted
+  from git is still deleted from storage (and purged) even when it matches,
+  so moving files out of the published tree also removes the old copies.
+
 Purging happens only on pushes: changed URLs in source mode, the whole pull
 zone in build mode. Manual runs never purge.
 """
+import fnmatch
 import json
 import os
 import subprocess
@@ -55,6 +60,22 @@ def wanted(path):
     return bool(path) and path not in SKIP_FILES and not path.startswith(SKIP_PREFIXES)
 
 
+def parse_excludes(text):
+    """Whitespace- or comma-separated patterns. "dir/" matches everything under
+    that folder (from the root); anything else is a glob on the whole path."""
+    return [p[2:] if p.startswith("./") else p for p in text.replace(",", " ").split()]
+
+
+def excluded(path, patterns):
+    for pattern in patterns:
+        if pattern.endswith("/"):
+            if path.startswith(pattern):
+                return True
+        elif fnmatch.fnmatchcase(path, pattern):
+            return True
+    return False
+
+
 def quote(path):
     return "/".join(urllib.parse.quote(part, safe="") for part in path.split("/"))
 
@@ -85,6 +106,7 @@ def main():
     public = env("INPUT_PUBLIC_URL").rstrip("/")
     folder = env("INPUT_DIR", ".") or "."
     full_input = env("INPUT_FULL", "auto").lower()
+    excludes = parse_excludes(env("INPUT_EXCLUDE"))
     event = env("EVENT_NAME")
     before = env("BEFORE_SHA")
 
@@ -108,7 +130,11 @@ def main():
             if wanted(path):
                 (deletes if status.startswith("D") else uploads).append(path)
 
-    print(f"{'Full' if full else 'Incremental'} sync to '{zone_name}': {len(uploads)} upload(s), {len(deletes)} delete(s)", flush=True)
+    skipped = [p for p in uploads if excluded(p, excludes)]
+    uploads = [p for p in uploads if not excluded(p, excludes)]
+
+    print(f"{'Full' if full else 'Incremental'} sync to '{zone_name}': {len(uploads)} upload(s), {len(deletes)} delete(s)"
+          + (f", {len(skipped)} excluded" if skipped else ""), flush=True)
     if not uploads and not deletes:
         print("Nothing to deploy", flush=True)
         return
