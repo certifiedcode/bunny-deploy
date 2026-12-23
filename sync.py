@@ -17,17 +17,18 @@ exclude: paths that match are never uploaded, in any mode. A file deleted
   from git is still deleted from storage (and purged) even when it matches,
   so moving files out of the published tree also removes the old copies.
 
-Purging happens on pushes: in source mode each changed URL is purged as a
-prefix (URL + "*"), which also clears every query-string variant the pull
-zone cached (?instanceId=..., ?v=...); in build mode the whole pull zone is
-purged. Manual runs never purge, unless the purge input is set:
+Purging happens on pushes: changed URLs in source mode, the whole pull zone
+in build mode. A pull zone caches app.js?a=1 and app.js?a=2 apart, but
+purging the bare URL clears every query-string variant too (checked on
+js.certifiedcode.io on 23 Dec 2026: 26 variants cached on 13 edge servers
+were all refetched after one bare-URL purge). Manual runs never purge, unless the
+purge input is set:
 
 purge: "all" purges the whole pull zone behind public-url; anything else is
-  a list of paths (or URLs under public-url), each purged as a prefix with
-  "*" (e.g. "cursors/app.js" clears cursors/app.js?instanceId=X too, and
-  "cursors/" clears the folder). Only on runs that aren't pushes (e.g.
-  workflow_dispatch), and then it only purges: nothing is built, uploaded or
-  deleted. Pushes ignore it.
+  a list of paths (or URLs under public-url). A path is purged with all its
+  query strings; a path ending in "/" or "*" is a prefix purge (a folder).
+  Only on runs that aren't pushes (e.g. workflow_dispatch), and then it only
+  purges: nothing is built, uploaded or deleted. Pushes ignore it.
 """
 import fnmatch
 import json
@@ -43,7 +44,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 API = os.environ.get("BUNNY_API_BASE", "https://api.bunny.net").rstrip("/")  # overridable for tests
 SKIP_PREFIXES = (".github/", ".git/")
 SKIP_FILES = {".gitignore", ".gitattributes"}
-MAX_URL_PURGES = 50  # prefix purges are rate-limited (20 burst, 0.5/s); above this, purge the zone
+MAX_URL_PURGES = 300  # above this, purge the whole pull zone
 RETRIES = 6  # on 429 Too Many Requests (Bunny rate-limits URL purges)
 
 
@@ -112,8 +113,8 @@ def find_storage_zone(api_key, name):
 
 
 def find_pull_zone_id(api_key, host):
-    """Id of the pull zone serving host. Bunny's search matches zone names, so
-    try the first label, then the host, then every zone."""
+    """Id of the pull zone serving host. Bunny's search may match only zone
+    names, so try the first label, then the host, then every zone."""
     headers = {"AccessKey": api_key, "Accept": "application/json"}
     for search in dict.fromkeys([host.split(".")[0], host, ""]):
         params = {"page": 0, "perPage": 1000}
@@ -126,7 +127,8 @@ def find_pull_zone_id(api_key, host):
 
 
 def purge_targets(text, public):
-    """purge input -> "all" or a list of prefix URLs under public (each ends in "*")."""
+    """purge input -> "all" or a list of URLs under public. "dir/" and "path*"
+    become prefix purges ("*"); other paths are exact (all query strings)."""
     entries = text.replace(",", " ").split()
     if any(e.lower() in ("all", "*", "/") for e in entries):
         return "all"
@@ -143,18 +145,19 @@ def purge_targets(text, public):
             return "all"
         if ".." in e.split("/"):
             fail(f"purge: {e} must not contain '..'")
+        prefix = e.endswith(("*", "/"))
         e = e.rstrip("*")
         if not e:
             return "all"
-        urls.append(f"{public}/{quote(e)}*")
+        urls.append(f"{public}/{quote(e)}" + ("*" if prefix else ""))
     return list(dict.fromkeys(urls))
 
 
 class Purger:
-    """Purges through the Bunny API. A URL ending in "*" is a prefix purge, which
-    also clears every query-string variant (Bunny caches ?a=1 and ?a=2 as
-    separate files). If Bunny refuses a prefix purge (e.g. Perma-Cache zones
-    don't support wildcards), the whole pull zone is purged instead."""
+    """Purges through the Bunny API. A plain URL clears that file with all its
+    query strings; a URL ending in "*" is a prefix purge (Bunny allows a burst
+    of 20, then one every 2 s). If Bunny refuses a prefix purge (Perma-Cache
+    zones don't support wildcards), the whole pull zone is purged instead."""
 
     def __init__(self, api_key, public):
         self.api_key, self.public = api_key, public
@@ -179,7 +182,7 @@ class Purger:
                     print(f"::warning::Prefix purge of {url} refused ({e.code}); purging the whole pull zone", flush=True)
                     return self.zone("prefix purge refused")
                 raise
-        print(f"Purged {len(urls)} URL(s), each with all query-string variants (URL*)", flush=True)
+        print(f"Purged {len(urls)} URL(s)", flush=True)
 
 
 def main():
@@ -201,7 +204,7 @@ def main():
             fail("BUNNY_API_KEY is not set (add it as an organisation or repository secret)")
         targets = purge_targets(purge_input, public)
         print(f"Purge only ({event or 'manual'} run): "
-              + ("the whole pull zone" if targets == "all" else f"{len(targets)} prefix URL(s): " + " ".join(targets)), flush=True)
+              + ("the whole pull zone" if targets == "all" else f"{len(targets)} URL(s): " + " ".join(targets)), flush=True)
         purger = Purger(api_key, public)
         purger.zone("purge: all") if targets == "all" else purger.urls(targets)
         print("Done", flush=True)
@@ -292,9 +295,9 @@ def main():
         else:
             print("::warning::No pull zone has the public-url hostname; nothing purged", flush=True)
     elif public and not full:
-        # Embeds load these files with query strings (app.js?instanceId=...), and
-        # the pull zone caches each variant separately, so purge URL + "*".
-        Purger(api_key, public).urls([f"{public}/{quote(rel)}*" for rel in uploads + deletes])
+        # Embeds load these with query strings (app.js?instanceId=...); purging
+        # the bare URL clears those variants too (see the docstring).
+        Purger(api_key, public).urls([f"{public}/{quote(rel)}" for rel in uploads + deletes])
     print("Done", flush=True)
 
 

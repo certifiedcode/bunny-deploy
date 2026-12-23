@@ -188,9 +188,9 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(
             self.purged(),
             [
-                "https://cdn.example.test/app.js*",
-                "https://cdn.example.test/tests/a.test.js*",
-                "https://cdn.example.test/tests/fixtures/store.json*",
+                "https://cdn.example.test/app.js",
+                "https://cdn.example.test/tests/a.test.js",
+                "https://cdn.example.test/tests/fixtures/store.json",
             ],
         )
 
@@ -205,11 +205,11 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(
             self.purged(),
             [
-                "https://cdn.example.test/tests/a.test.js*",
-                "https://cdn.example.test/tests/a.test.js*",
-                "https://cdn.example.test/tests/a.test.js*",
-                "https://cdn.example.test/tests/a.test.js*",
-                "https://cdn.example.test/tests/fixtures/store.json*",
+                "https://cdn.example.test/tests/a.test.js",
+                "https://cdn.example.test/tests/a.test.js",
+                "https://cdn.example.test/tests/a.test.js",
+                "https://cdn.example.test/tests/a.test.js",
+                "https://cdn.example.test/tests/fixtures/store.json",
             ],
         )
 
@@ -239,12 +239,11 @@ class SyncTest(unittest.TestCase):
         self.run_sync("push", exclude="tests/ *.map", folder="dist", before=self.first)
         self.assertEqual(self.storage("PUT"), ["app.js"])
 
-    # --- query-string variants (23 Dec 2026) ---------------------------------
-    # The pull zone caches app.js?instanceId=A and app.js?instanceId=B as
-    # separate files, and embeds always load a query string, so purging the
-    # bare URL left sites on the old script. Every purge is now URL + "*".
+    # --- manual purge input and pull zone lookup (23 Dec 2026) --------------
+    # A bare-URL purge clears every query-string variant on Bunny (checked live
+    # on js.certifiedcode.io), so pushes keep purging exact URLs.
 
-    def test_push_purges_every_query_variant_of_each_changed_file(self):
+    def test_push_purges_exact_urls_encoded_once(self):
         write(self.repo, "app.js", "changed")
         write(self.repo, "lib/new file.js")
         git(self.repo, "rm", "-q", "lib/util.js")
@@ -254,36 +253,27 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(
             self.purged(),
             [
-                "https://cdn.example.test/app.js*",
-                "https://cdn.example.test/lib/new file.js*",
-                "https://cdn.example.test/lib/util.js*",
+                "https://cdn.example.test/app.js",
+                "https://cdn.example.test/lib/new file.js",
+                "https://cdn.example.test/lib/util.js",
             ],
         )
-        # What Bunny gets: the url parameter decodes to .../lib/new%20file.js*
+        # What Bunny gets: the url parameter decodes to .../lib/new%20file.js
         sent = [urllib.parse.parse_qs(urllib.parse.urlparse(p).query)["url"][0] for m, p in FakeBunny.raw if p.startswith("/purge")]
-        self.assertIn("https://cdn.example.test/lib/new%20file.js*", sent)
+        self.assertIn("https://cdn.example.test/lib/new%20file.js", sent)
         self.assertEqual(self.zone_purges(), [])
-        self.assertIn("Purged 3 URL(s), each with all query-string variants", out)
+        self.assertIn("Purged 3 URL(s)", out)
 
-    def test_push_with_many_changes_purges_the_pull_zone(self):
-        for i in range(51):
+    def test_push_with_more_than_300_changes_purges_the_pull_zone(self):
+        for i in range(301):
             write(self.repo, f"many/f{i}.js")
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-q", "-m", "two")
         out = self.run_sync("push", before=self.first)
-        self.assertEqual(len(self.storage("PUT")), 51)
+        self.assertEqual(len(self.storage("PUT")), 301)
         self.assertEqual(self.purged(), [])
         self.assertEqual(self.zone_purges(), ["/pullzone/7/purgeCache"])
-        self.assertIn("51 URLs is more than 50", out)
-
-    def test_refused_prefix_purge_falls_back_to_the_pull_zone(self):
-        write(self.repo, "app.js", "changed")
-        git(self.repo, "add", "-A")
-        git(self.repo, "commit", "-q", "-m", "two")
-        FakeBunny.refuse_prefix = True
-        out = self.run_sync("push", before=self.first)
-        self.assertEqual(self.zone_purges(), ["/pullzone/7/purgeCache"])
-        self.assertIn("refused (400)", out)
+        self.assertIn("301 URLs is more than 300", out)
 
     def test_manual_purge_of_paths_purges_only(self):
         out = self.run_sync(
@@ -295,14 +285,21 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(
             self.purged(),
             [
-                "https://cdn.example.test/cursors/app.js*",
+                "https://cdn.example.test/cursors/app.js",
                 "https://cdn.example.test/ecwid-gdpr/*",
-                "https://cdn.example.test/guard.js*",
+                "https://cdn.example.test/guard.js",
                 "https://cdn.example.test/tests/*",
             ],
         )
         self.assertEqual(self.zone_purges(), [])
         self.assertIn("Purge only", out)
+
+    def test_refused_prefix_purge_falls_back_to_the_pull_zone(self):
+        FakeBunny.refuse_prefix = True
+        out = self.run_sync("workflow_dispatch", purge="app.js tests/")
+        self.assertEqual(self.purged(), ["https://cdn.example.test/app.js", "https://cdn.example.test/tests/*"])
+        self.assertEqual(self.zone_purges(), ["/pullzone/7/purgeCache"])
+        self.assertIn("refused (400)", out)
 
     def test_manual_purge_all_purges_the_pull_zone_found_by_hostname(self):
         out = self.run_sync("workflow_dispatch", purge="all")
@@ -334,11 +331,11 @@ class SyncTest(unittest.TestCase):
         git(self.repo, "commit", "-q", "-m", "two")
         out = self.run_sync("push", before=self.first, purge="all")
         self.assertEqual(self.storage("PUT"), ["app.js"])
-        self.assertEqual(self.purged(), ["https://cdn.example.test/app.js*"])
+        self.assertEqual(self.purged(), ["https://cdn.example.test/app.js"])
         self.assertEqual(self.zone_purges(), [])
         self.assertIn("ignored on pushes", out)
 
-    def test_build_mode_push_still_purges_the_whole_zone(self):
+    def test_build_mode_push_purges_the_zone_found_by_hostname(self):
         write(self.repo, "dist/app.js")
         self.run_sync("push", folder="dist", before=self.first)
         self.assertEqual(self.zone_purges(), ["/pullzone/7/purgeCache"])

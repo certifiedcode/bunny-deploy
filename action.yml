@@ -30,7 +30,7 @@ inputs:
     required: false
     default: ""
   purge:
-    description: 'Manual runs only (pushes ignore it): purge instead of syncing. "all" = the whole pull zone behind public-url; otherwise paths under public-url (spaces, commas or new lines between them), each purged with every query-string variant ("cursors/app.js" also clears cursors/app.js?instanceId=X; "cursors/" clears the folder). Nothing is built, uploaded or deleted.'
+    description: 'Manual runs only (pushes ignore it): purge instead of syncing. "all" = the whole pull zone behind public-url; otherwise paths under public-url (spaces, commas or new lines between them), each purged with all its query strings ("cursors/app.js" also clears cursors/app.js?instanceId=X); a path ending in "/" or "*" is a prefix purge ("cursors/" = the folder). Nothing is built, uploaded or deleted.'
     required: false
     default: ""
   api-key:

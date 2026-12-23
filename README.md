@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       purge:
-        description: 'Purge only: "all" = whole pull zone, or paths (each with every query string)'
+        description: 'Purge only: "all" = whole pull zone, or paths (each with every query string; "dir/" = folder)'
         default: ""
 jobs:
   deploy:
@@ -45,15 +45,15 @@ jobs:
 | `dir` | `.` | Folder to upload. `.` = the repo's git-tracked files |
 | `full` | `auto` | `true` uploads everything; `auto` = everything on manual runs, changed files on pushes |
 | `exclude` | `""` | Paths never uploaded (spaces, commas or new lines between them). `dir/` = everything in that folder, anything else is a glob on the whole path, e.g. `*.md` |
-| `purge` | `""` | Manual runs only: purge instead of syncing. `all` = the whole pull zone; otherwise paths under `public-url`, each purged with every query-string variant. Pushes ignore it |
+| `purge` | `""` | Manual runs only: purge instead of syncing. `all` = the whole pull zone; otherwise paths under `public-url`, each purged with all its query strings (`dir/` or `x*` = prefix). Pushes ignore it |
 | `api-key` | `""` | Account API key, if not given as `BUNNY_API_KEY` |
 
 ### Modes
 
 - **Source mode** (`dir: .`): pushes upload/delete only the files changed in
-  the push and purge those URLs, each as a prefix (`URL*`), so every
-  query-string variant is cleared too (see below). More than 50 changed files
-  purge the whole pull zone instead. Manual runs upload every tracked file and
+  the push and purge those URLs, which clears their query-string variants
+  too (see below). More than 300 changed files purge the whole pull zone
+  instead. Manual runs upload every tracked file and
   purge nothing (safe for a first sync before switching a pull zone's origin).
   `.github/`, `.gitignore` and `.gitattributes` are never uploaded.
 - **Build mode** (any other `dir`): uploads every file in the folder; on pushes
@@ -70,14 +70,13 @@ it still serves another origin, unless you set `purge` (below).
 ### Query strings
 
 Bunny pull zones cache `app.js`, `app.js?instanceId=A` and `app.js?instanceId=B`
-as separate files (unless the zone ignores query strings), and a purge of the
-bare URL leaves the others. Embeds nearly always load a query string, so every
-purge this action makes is a prefix purge: `https://cdn.example.com/app.js*`
-clears the file with all its query strings. It also clears other files whose
-path starts the same way (`app.json`, `app.js.map`), which only costs a cache
-miss. Bunny rate-limits prefix purges (burst 20, then one every 2 s; 429s are
-retried). If a zone refuses prefix purges (Perma-Cache), the action purges
-the whole pull zone instead.
+as separate entries (each has its own `cdn-cachedat`), and embeds nearly always
+load a query string. Purging the bare URL still clears every variant: on
+23 Dec 2026, `cdn-purge-canary.js`, `?x=1` and `?instanceId=…` were cached on
+13 edge servers in 12 regions (39 HITs), one push purged only the bare URL,
+and all 39 were refetched with the new file. So pushes purge exact URLs (Bunny allows a burst
+of 120, then 5 a second). Prefix purges (`folder/*`) are slower to issue
+(burst 20, then one every 2 s); 429s are retried.
 
 ### Purge without deploying
 
@@ -86,9 +85,11 @@ workflow, or `gh workflow run deploy-bunny.yml -f purge="cursors/app.js guard/"`
 
 - `all`: the whole pull zone behind `public-url`;
 - paths (spaces, commas or new lines between them), or full URLs under
-  `public-url`: each purged with `*`, so `cursors/app.js` also clears
-  `cursors/app.js?instanceId=…`, and `cursors/` clears the folder.
-  Query strings, `..` and other hosts are refused.
+  `public-url`: `cursors/app.js` clears that file with all its query strings
+  (`cursors/app.js?instanceId=…`); a path ending in `/` or `*` is a prefix
+  purge, so `cursors/` clears the folder. If Bunny refuses a prefix purge
+  (Perma-Cache zones), the whole pull zone is purged instead. Query strings,
+  `..` and other hosts are refused.
 
 Nothing is built, uploaded or deleted on such a run, and no pull-zone setting
 is changed.
