@@ -39,6 +39,7 @@ jobs:
 | `build` | `""` | Command to run before uploading |
 | `dir` | `.` | Folder to upload. `.` = the repo's git-tracked files |
 | `full` | `auto` | `true` uploads everything; `auto` = everything on manual runs, changed files on pushes |
+| `exclude` | `""` | Paths never uploaded (spaces, commas or new lines between them). `dir/` = everything in that folder, anything else is a glob on the whole path, e.g. `*.md` |
 | `api-key` | `""` | Account API key, if not given as `BUNNY_API_KEY` |
 
 ### Modes
@@ -50,6 +51,10 @@ jobs:
 - **Build mode** (any other `dir`): uploads every file in the folder; on pushes
   it purges the pull zone whose hostname matches `public-url`. Files removed
   from the build stay in storage, so use versioned/hashed file names.
+
+`exclude` only stops uploads. A file deleted from git is still deleted from
+storage and purged, even if it matches, so moving files out of the published
+tree (for example into `.github/`) removes the copies uploaded before.
 
 Manual runs never purge, so a first sync can't empty a pull zone's cache while
 it still serves another origin.

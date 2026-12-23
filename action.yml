@@ -25,6 +25,10 @@ inputs:
     description: '"true" uploads everything; "auto" = full on manual runs, changed files on pushes'
     required: false
     default: auto
+  exclude:
+    description: 'Paths never uploaded, separated by spaces, commas or new lines: "dir/" = that folder, anything else = a glob on the path (e.g. "*.md"). Files deleted from git are still deleted from storage.'
+    required: false
+    default: ""
   api-key:
     description: Bunny account API key (or set the BUNNY_API_KEY environment variable)
     required: false
@@ -44,6 +48,7 @@ runs:
         INPUT_PUBLIC_URL: ${{ inputs.public-url }}
         INPUT_DIR: ${{ inputs.dir }}
         INPUT_FULL: ${{ inputs.full }}
+        INPUT_EXCLUDE: ${{ inputs.exclude }}
         INPUT_API_KEY: ${{ inputs.api-key }}
         EVENT_NAME: ${{ github.event_name }}
         BEFORE_SHA: ${{ github.event.before }}
