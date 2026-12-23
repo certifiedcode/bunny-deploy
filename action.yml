@@ -29,6 +29,10 @@ inputs:
     description: 'Paths never uploaded, separated by spaces, commas or new lines: "dir/" = that folder, anything else = a glob on the path (e.g. "*.md"). Files deleted from git are still deleted from storage.'
     required: false
     default: ""
+  purge:
+    description: 'Manual runs only (pushes ignore it): purge instead of syncing. "all" = the whole pull zone behind public-url; otherwise paths under public-url (spaces, commas or new lines between them), each purged with every query-string variant ("cursors/app.js" also clears cursors/app.js?instanceId=X; "cursors/" clears the folder). Nothing is built, uploaded or deleted.'
+    required: false
+    default: ""
   api-key:
     description: Bunny account API key (or set the BUNNY_API_KEY environment variable)
     required: false
@@ -38,7 +42,7 @@ runs:
   using: composite
   steps:
     - name: Build
-      if: inputs.build != ''
+      if: inputs.build != '' && (inputs.purge == '' || github.event_name == 'push')
       shell: bash
       run: ${{ inputs.build }}
     - name: Sync to Bunny Storage
@@ -49,6 +53,7 @@ runs:
         INPUT_DIR: ${{ inputs.dir }}
         INPUT_FULL: ${{ inputs.full }}
         INPUT_EXCLUDE: ${{ inputs.exclude }}
+        INPUT_PURGE: ${{ inputs.purge }}
         INPUT_API_KEY: ${{ inputs.api-key }}
         EVENT_NAME: ${{ github.event_name }}
         BEFORE_SHA: ${{ github.event.before }}

@@ -17,8 +17,17 @@ exclude: paths that match are never uploaded, in any mode. A file deleted
   from git is still deleted from storage (and purged) even when it matches,
   so moving files out of the published tree also removes the old copies.
 
-Purging happens only on pushes: changed URLs in source mode, the whole pull
-zone in build mode. Manual runs never purge.
+Purging happens on pushes: in source mode each changed URL is purged as a
+prefix (URL + "*"), which also clears every query-string variant the pull
+zone cached (?instanceId=..., ?v=...); in build mode the whole pull zone is
+purged. Manual runs never purge, unless the purge input is set:
+
+purge: "all" purges the whole pull zone behind public-url; anything else is
+  a list of paths (or URLs under public-url), each purged as a prefix with
+  "*" (e.g. "cursors/app.js" clears cursors/app.js?instanceId=X too, and
+  "cursors/" clears the folder). Only on runs that aren't pushes (e.g.
+  workflow_dispatch), and then it only purges: nothing is built, uploaded or
+  deleted. Pushes ignore it.
 """
 import fnmatch
 import json
@@ -34,7 +43,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 API = os.environ.get("BUNNY_API_BASE", "https://api.bunny.net").rstrip("/")  # overridable for tests
 SKIP_PREFIXES = (".github/", ".git/")
 SKIP_FILES = {".gitignore", ".gitattributes"}
-MAX_URL_PURGES = 300
+MAX_URL_PURGES = 50  # prefix purges are rate-limited (20 burst, 0.5/s); above this, purge the zone
 RETRIES = 6  # on 429 Too Many Requests (Bunny rate-limits URL purges)
 
 
@@ -103,11 +112,74 @@ def find_storage_zone(api_key, name):
 
 
 def find_pull_zone_id(api_key, host):
-    q = urllib.parse.urlencode({"page": 0, "perPage": 1000, "search": host.split(".")[0]})
-    for z in items(http("GET", f"{API}/pullzone?{q}", {"AccessKey": api_key, "Accept": "application/json"})):
-        if any(h.get("Value") == host for h in z.get("Hostnames") or []):
-            return z["Id"]
+    """Id of the pull zone serving host. Bunny's search matches zone names, so
+    try the first label, then the host, then every zone."""
+    headers = {"AccessKey": api_key, "Accept": "application/json"}
+    for search in dict.fromkeys([host.split(".")[0], host, ""]):
+        params = {"page": 0, "perPage": 1000}
+        if search:
+            params["search"] = search
+        for z in items(http("GET", f"{API}/pullzone?{urllib.parse.urlencode(params)}", headers)):
+            if any((h.get("Value") or "").lower() == host.lower() for h in z.get("Hostnames") or []):
+                return z["Id"]
     return None
+
+
+def purge_targets(text, public):
+    """purge input -> "all" or a list of prefix URLs under public (each ends in "*")."""
+    entries = text.replace(",", " ").split()
+    if any(e.lower() in ("all", "*", "/") for e in entries):
+        return "all"
+    urls = []
+    for e in entries:
+        if "?" in e or "#" in e:
+            fail(f"purge: {e}: give paths without a query string (each is purged with all of them)")
+        if "://" in e:
+            if not (e == public or e.startswith(public + "/")):
+                fail(f"purge: {e} is not under {public}")
+            e = e[len(public):]
+        e = e.lstrip("/")
+        if not e or e in ("*", "/"):
+            return "all"
+        if ".." in e.split("/"):
+            fail(f"purge: {e} must not contain '..'")
+        e = e.rstrip("*")
+        if not e:
+            return "all"
+        urls.append(f"{public}/{quote(e)}*")
+    return list(dict.fromkeys(urls))
+
+
+class Purger:
+    """Purges through the Bunny API. A URL ending in "*" is a prefix purge, which
+    also clears every query-string variant (Bunny caches ?a=1 and ?a=2 as
+    separate files). If Bunny refuses a prefix purge (e.g. Perma-Cache zones
+    don't support wildcards), the whole pull zone is purged instead."""
+
+    def __init__(self, api_key, public):
+        self.api_key, self.public = api_key, public
+        self.headers = {"AccessKey": api_key}
+
+    def zone(self, why=""):
+        host = urllib.parse.urlparse(self.public).hostname or ""
+        pz = find_pull_zone_id(self.api_key, host)
+        if not pz:
+            fail(f"No pull zone has the hostname {host}; nothing purged" + (f" ({why})" if why else ""))
+        http("POST", f"{API}/pullzone/{pz}/purgeCache", self.headers)
+        print(f"Purged pull zone {pz} ({host})" + (f": {why}" if why else ""), flush=True)
+
+    def urls(self, urls):
+        if len(urls) > MAX_URL_PURGES:
+            return self.zone(f"{len(urls)} URLs is more than {MAX_URL_PURGES}")
+        for url in urls:
+            try:
+                http("POST", f"{API}/purge?url={urllib.parse.quote(url, safe='')}&async=false", self.headers)
+            except urllib.error.HTTPError as e:
+                if e.code in (400, 403, 405, 422) and url.endswith("*"):
+                    print(f"::warning::Prefix purge of {url} refused ({e.code}); purging the whole pull zone", flush=True)
+                    return self.zone("prefix purge refused")
+                raise
+        print(f"Purged {len(urls)} URL(s), each with all query-string variants (URL*)", flush=True)
 
 
 def main():
@@ -119,6 +191,23 @@ def main():
     excludes = parse_excludes(env("INPUT_EXCLUDE"))
     event = env("EVENT_NAME")
     before = env("BEFORE_SHA")
+    purge_input = env("INPUT_PURGE")
+
+    if purge_input and event != "push":
+        # Manual purge (workflow_dispatch): nothing is built, uploaded or deleted.
+        if not public:
+            fail("purge needs public-url")
+        if not api_key:
+            fail("BUNNY_API_KEY is not set (add it as an organisation or repository secret)")
+        targets = purge_targets(purge_input, public)
+        print(f"Purge only ({event or 'manual'} run): "
+              + ("the whole pull zone" if targets == "all" else f"{len(targets)} prefix URL(s): " + " ".join(targets)), flush=True)
+        purger = Purger(api_key, public)
+        purger.zone("purge: all") if targets == "all" else purger.urls(targets)
+        print("Done", flush=True)
+        return
+    if purge_input:
+        print("::notice::The purge input is ignored on pushes (a push purges the files it changes)", flush=True)
 
     build_mode = os.path.normpath(folder) != "."
     no_parent = not before or set(before) == {"0"}
@@ -189,33 +278,23 @@ def main():
     # Purge: changed URLs after a push (source mode) or the whole pull zone
     # (build mode). A full source sync purges nothing, so a first upload doesn't
     # empty the live cache.
-    headers = {"AccessKey": api_key}
     if event != "push":
         # Manual runs (first sync, repairs) never purge: the pull zone may still
         # serve another origin, and a purge then just reloads everything from it.
-        print("Not purging on a manual run", flush=True)
+        print("Not purging on a manual run (set the purge input to purge)", flush=True)
     elif public and build_mode:
         # Build output has no reliable change list: purge the whole pull zone.
-        pz = find_pull_zone_id(api_key, urllib.parse.urlparse(public).hostname or "")
+        host = urllib.parse.urlparse(public).hostname or ""
+        pz = find_pull_zone_id(api_key, host)
         if pz:
-            http("POST", f"{API}/pullzone/{pz}/purgeCache", headers)
+            http("POST", f"{API}/pullzone/{pz}/purgeCache", {"AccessKey": api_key})
             print(f"Purged pull zone {pz}", flush=True)
         else:
             print("::warning::No pull zone has the public-url hostname; nothing purged", flush=True)
     elif public and not full:
-        changed = uploads + deletes
-        if len(changed) <= MAX_URL_PURGES:
-            for rel in changed:
-                url = urllib.parse.quote(f"{public}/{quote(rel)}", safe="")
-                http("POST", f"{API}/purge?url={url}&async=false", headers)
-            print(f"Purged {len(changed)} URL(s)", flush=True)
-        else:
-            pz = find_pull_zone_id(api_key, urllib.parse.urlparse(public).hostname or "")
-            if pz:
-                http("POST", f"{API}/pullzone/{pz}/purgeCache", headers)
-                print(f"Purged pull zone {pz}", flush=True)
-            else:
-                print("::warning::Too many changes to purge by URL and no pull zone matched public-url", flush=True)
+        # Embeds load these files with query strings (app.js?instanceId=...), and
+        # the pull zone caches each variant separately, so purge URL + "*".
+        Purger(api_key, public).urls([f"{public}/{quote(rel)}*" for rel in uploads + deletes])
     print("Done", flush=True)
 
 

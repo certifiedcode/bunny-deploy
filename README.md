@@ -15,7 +15,11 @@ API at run time and masked in the logs.
 name: Deploy to Bunny
 on:
   push: { branches: [main] }
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      purge:
+        description: 'Purge only: "all" = whole pull zone, or paths (each with every query string)'
+        default: ""
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -28,6 +32,7 @@ jobs:
           public-url: https://cdn.example.com
           # build: npm ci && npm run build
           # dir: dist
+          purge: ${{ inputs.purge }}  # empty on pushes
         env:
           BUNNY_API_KEY: ${{ secrets.BUNNY_API_KEY }}
 ```
@@ -40,12 +45,15 @@ jobs:
 | `dir` | `.` | Folder to upload. `.` = the repo's git-tracked files |
 | `full` | `auto` | `true` uploads everything; `auto` = everything on manual runs, changed files on pushes |
 | `exclude` | `""` | Paths never uploaded (spaces, commas or new lines between them). `dir/` = everything in that folder, anything else is a glob on the whole path, e.g. `*.md` |
+| `purge` | `""` | Manual runs only: purge instead of syncing. `all` = the whole pull zone; otherwise paths under `public-url`, each purged with every query-string variant. Pushes ignore it |
 | `api-key` | `""` | Account API key, if not given as `BUNNY_API_KEY` |
 
 ### Modes
 
 - **Source mode** (`dir: .`): pushes upload/delete only the files changed in
-  the push and purge those URLs. Manual runs upload every tracked file and
+  the push and purge those URLs, each as a prefix (`URL*`), so every
+  query-string variant is cleared too (see below). More than 50 changed files
+  purge the whole pull zone instead. Manual runs upload every tracked file and
   purge nothing (safe for a first sync before switching a pull zone's origin).
   `.github/`, `.gitignore` and `.gitattributes` are never uploaded.
 - **Build mode** (any other `dir`): uploads every file in the folder; on pushes
@@ -57,7 +65,33 @@ storage and purged, even if it matches, so moving files out of the published
 tree (for example into `.github/`) removes the copies uploaded before.
 
 Manual runs never purge, so a first sync can't empty a pull zone's cache while
-it still serves another origin.
+it still serves another origin, unless you set `purge` (below).
+
+### Query strings
+
+Bunny pull zones cache `app.js`, `app.js?instanceId=A` and `app.js?instanceId=B`
+as separate files (unless the zone ignores query strings), and a purge of the
+bare URL leaves the others. Embeds nearly always load a query string, so every
+purge this action makes is a prefix purge: `https://cdn.example.com/app.js*`
+clears the file with all its query strings. It also clears other files whose
+path starts the same way (`app.json`, `app.js.map`), which only costs a cache
+miss. Bunny rate-limits prefix purges (burst 20, then one every 2 s; 429s are
+retried). If a zone refuses prefix purges (Perma-Cache), the action purges
+the whole pull zone instead.
+
+### Purge without deploying
+
+Run the workflow manually with `purge` set (Actions → the workflow → Run
+workflow, or `gh workflow run deploy-bunny.yml -f purge="cursors/app.js guard/"`):
+
+- `all`: the whole pull zone behind `public-url`;
+- paths (spaces, commas or new lines between them), or full URLs under
+  `public-url`: each purged with `*`, so `cursors/app.js` also clears
+  `cursors/app.js?instanceId=…`, and `cursors/` clears the folder.
+  Query strings, `..` and other hosts are refused.
+
+Nothing is built, uploaded or deleted on such a run, and no pull-zone setting
+is changed.
 
 ## Connect a repo
 
