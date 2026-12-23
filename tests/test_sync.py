@@ -18,6 +18,7 @@ ZONE = "test-zone"
 
 class FakeBunny(BaseHTTPRequestHandler):
     calls = []
+    purge_429s = 0  # answer this many purge requests with 429 first
 
     def log_message(self, *args):
         pass
@@ -56,6 +57,9 @@ class FakeBunny(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self._record()
+        if self.path.startswith("/purge") and FakeBunny.purge_429s > 0:
+            FakeBunny.purge_429s -= 1
+            return self._send(429)
         self._send(200)
 
 
@@ -83,6 +87,7 @@ class SyncTest(unittest.TestCase):
 
     def setUp(self):
         FakeBunny.calls = []
+        FakeBunny.purge_429s = 0
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = self.tmp.name
         git(self.repo, "init", "-q")
@@ -109,6 +114,7 @@ class SyncTest(unittest.TestCase):
             "INPUT_EXCLUDE": exclude,
             "EVENT_NAME": event,
             "BEFORE_SHA": before,
+            "BUNNY_RETRY_SCALE": "0.001",
         }
         out = subprocess.run([sys.executable, SYNC], cwd=self.repo, env=env, capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
@@ -162,6 +168,25 @@ class SyncTest(unittest.TestCase):
             self.purged(),
             [
                 "https://cdn.example.test/app.js",
+                "https://cdn.example.test/tests/a.test.js",
+                "https://cdn.example.test/tests/fixtures/store.json",
+            ],
+        )
+
+    def test_purges_that_get_429_are_retried(self):
+        # 23 URL purges in a row got "429 Too Many Requests" on 23 Dec 2026 and the
+        # run stopped with one URL unpurged.
+        git(self.repo, "rm", "-q", "-r", "tests")
+        git(self.repo, "commit", "-q", "-m", "two")
+        FakeBunny.purge_429s = 3
+        self.run_sync("push", before=self.first)
+        self.assertEqual(self.storage("DELETE"), ["tests/a.test.js", "tests/fixtures/store.json"])
+        self.assertEqual(
+            self.purged(),
+            [
+                "https://cdn.example.test/tests/a.test.js",
+                "https://cdn.example.test/tests/a.test.js",
+                "https://cdn.example.test/tests/a.test.js",
                 "https://cdn.example.test/tests/a.test.js",
                 "https://cdn.example.test/tests/fixtures/store.json",
             ],
