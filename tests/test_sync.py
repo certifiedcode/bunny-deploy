@@ -116,13 +116,13 @@ class SyncTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_sync(self, event, exclude="", folder=".", before="", purge="", ok=True):
+    def run_sync(self, event, exclude="", folder=".", before="", purge="", ok=True, public="https://cdn.example.test"):
         env = {
             **os.environ,
             "BUNNY_API_BASE": self.api,
             "INPUT_API_KEY": "fake-api-key",
             "INPUT_ZONE": ZONE,
-            "INPUT_PUBLIC_URL": "https://cdn.example.test",
+            "INPUT_PUBLIC_URL": public,
             "INPUT_DIR": folder,
             "INPUT_FULL": "auto",
             "INPUT_EXCLUDE": exclude,
@@ -136,7 +136,7 @@ class SyncTest(unittest.TestCase):
             self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         else:
             self.assertNotEqual(out.returncode, 0, out.stdout + out.stderr)
-        return out.stdout
+        return out.stdout + out.stderr
 
     def storage(self, method):
         prefix = f"/{ZONE}/"
@@ -337,9 +337,32 @@ class SyncTest(unittest.TestCase):
 
     def test_build_mode_push_purges_the_zone_found_by_hostname(self):
         write(self.repo, "dist/app.js")
-        self.run_sync("push", folder="dist", before=self.first)
+        out = self.run_sync("push", folder="dist", before=self.first)
         self.assertEqual(self.zone_purges(), ["/pullzone/7/purgeCache"])
         self.assertEqual(self.purged(), [])
+        self.assertIn("Purged pull zone 7 (cdn.example.test): build output", out)
+
+    # --- build mode: a missing pull zone fails the job (v1.3.1) -------------
+    # Build-mode pushes used to print a warning and pass when no pull zone had
+    # public-url's hostname, so a typo in public-url left the old build cached
+    # with a green run. Every other purge path already failed.
+
+    def test_build_mode_push_fails_when_no_pull_zone_has_the_hostname(self):
+        write(self.repo, "dist/app.js")
+        out = self.run_sync("push", folder="dist", before=self.first, public="https://typo.example.test", ok=False)
+        self.assertEqual(self.storage("PUT"), ["app.js"])  # uploaded first, as before
+        self.assertEqual(self.zone_purges(), [])
+        self.assertEqual(self.purged(), [])
+        self.assertIn("::error::No pull zone has the hostname typo.example.test; nothing purged (build output)", out)
+        self.assertNotIn("Done", out)
+
+    def test_build_mode_push_without_public_url_uploads_and_skips_the_purge(self):
+        write(self.repo, "dist/app.js")
+        out = self.run_sync("push", folder="dist", before=self.first, public="")
+        self.assertEqual(self.storage("PUT"), ["app.js"])
+        self.assertEqual(self.zone_purges(), [])
+        self.assertEqual([p for m, p in FakeBunny.calls if m == "GET" and p.startswith("/pullzone")], [])
+        self.assertIn("Done", out)
 
 
 if __name__ == "__main__":

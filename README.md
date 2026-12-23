@@ -57,8 +57,10 @@ jobs:
   purge nothing (safe for a first sync before switching a pull zone's origin).
   `.github/`, `.gitignore` and `.gitattributes` are never uploaded.
 - **Build mode** (any other `dir`): uploads every file in the folder; on pushes
-  it purges the pull zone whose hostname matches `public-url`. Files removed
-  from the build stay in storage, so use versioned/hashed file names.
+  it purges the pull zone whose hostname matches `public-url`, and the job
+  fails if no pull zone has that hostname (since v1.3.1; it used to warn and
+  pass). Files removed from the build stay in storage, so use versioned/hashed
+  file names.
 
 `exclude` only stops uploads. A file deleted from git is still deleted from
 storage and purged, even if it matches, so moving files out of the published
