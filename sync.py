@@ -18,7 +18,9 @@ exclude: paths that match are never uploaded, in any mode. A file deleted
   so moving files out of the published tree also removes the old copies.
 
 Purging happens on pushes: changed URLs in source mode, the whole pull zone
-in build mode. A pull zone caches app.js?a=1 and app.js?a=2 apart, but
+in build mode. Whenever a purge needs the pull zone (build mode, more than
+300 URLs, purge: all, a refused prefix purge) and no zone has public-url's
+hostname, the job fails. A pull zone caches app.js?a=1 and app.js?a=2 apart, but
 purging the bare URL clears every query-string variant too (checked on
 js.certifiedcode.io on 23 Dec 2026: 26 variants cached on 13 edge servers
 were all refetched after one bare-URL purge). Manual runs never purge, unless the
@@ -287,13 +289,9 @@ def main():
         print("Not purging on a manual run (set the purge input to purge)", flush=True)
     elif public and build_mode:
         # Build output has no reliable change list: purge the whole pull zone.
-        host = urllib.parse.urlparse(public).hostname or ""
-        pz = find_pull_zone_id(api_key, host)
-        if pz:
-            http("POST", f"{API}/pullzone/{pz}/purgeCache", {"AccessKey": api_key})
-            print(f"Purged pull zone {pz}", flush=True)
-        else:
-            print("::warning::No pull zone has the public-url hostname; nothing purged", flush=True)
+        # Like the other purges, a public-url no pull zone serves fails the job
+        # (the files are uploaded, but the CDN would keep serving the old build).
+        Purger(api_key, public).zone("build output")
     elif public and not full:
         # Embeds load these with query strings (app.js?instanceId=...); purging
         # the bare URL clears those variants too (see the docstring).
