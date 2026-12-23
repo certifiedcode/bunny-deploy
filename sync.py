@@ -25,6 +25,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -34,6 +35,7 @@ API = os.environ.get("BUNNY_API_BASE", "https://api.bunny.net").rstrip("/")  # o
 SKIP_PREFIXES = (".github/", ".git/")
 SKIP_FILES = {".gitignore", ".gitattributes"}
 MAX_URL_PURGES = 300
+RETRIES = 6  # on 429 Too Many Requests (Bunny rate-limits URL purges)
 
 
 def env(name, default=""):
@@ -46,10 +48,18 @@ def fail(msg):
 
 
 def http(method, url, headers, data=None):
-    req = urllib.request.Request(url, data=data, method=method, headers=headers)
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        body = resp.read()
-        return json.loads(body) if body and resp.headers.get_content_type() == "application/json" else None
+    for attempt in range(RETRIES + 1):
+        req = urllib.request.Request(url, data=data, method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                body = resp.read()
+                return json.loads(body) if body and resp.headers.get_content_type() == "application/json" else None
+        except urllib.error.HTTPError as e:
+            if e.code != 429 or attempt == RETRIES:
+                raise
+            retry_after = e.headers.get("Retry-After", "") if e.headers else ""
+            delay = float(retry_after) if retry_after.replace(".", "", 1).isdigit() else 2 ** attempt
+            time.sleep(min(delay, 30) * float(os.environ.get("BUNNY_RETRY_SCALE", "1")))  # scale: tests
 
 
 def git(*args):
